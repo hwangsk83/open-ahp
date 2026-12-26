@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>열린 AHP</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#1f4e79">
+<style>
+body{font-family:system-ui,sans-serif;max-width:760px;margin:0 auto;padding:16px;line-height:1.6}
+textarea,input[type=text]{width:100%;box-sizing:border-box;font:inherit;padding:8px}
+button,select{font:inherit;padding:8px 12px}
+table{border-collapse:collapse;width:100%;margin:8px 0}
+th,td{border:1px solid #ccc;padding:4px 8px;text-align:left}
+fieldset{margin:12px 0}
+.row{margin:10px 0}
+.row select{width:100%}
+.bad{color:#b00020}
+.ok{color:#1b6e2a}
+</style>
+</head>
+<body>
+<h1>열린 AHP</h1>
+<p>서버 없이 브라우저 안에서만 계산합니다. 입력한 내용은 어디에도 전송·저장되지 않습니다.</p>
+<main id="app"></main>
+<hr>
+<p><small>무료 사용 · 프로그램 판매 금지 (컨설팅·지원 유료 가능) © 2026 Seon_SK2 · 집단 통합: 쌍대비교값의 기하평균(AIJ) · 가중치: 고유벡터법 · CR ≤ 0.1 권장</small></p>
+
+<script id="core">
+// Saaty random index, n = 0..15
+const RI=[0,0,0,.58,.90,1.12,1.24,1.32,1.41,1.45,1.49,1.51,1.48,1.56,1.57,1.59];
+
+// text: one item per line, indented lines are children of the line above
+function parseTree(text,goal){
+  const root={name:goal,kids:[]},stack=[{indent:-1,node:root}];
+  for(const line of text.split('\n')){
+    if(!line.trim())continue;
+    const indent=line.length-line.trimStart().length,node={name:line.trim(),kids:[]};
+    while(stack[stack.length-1].indent>=indent)stack.pop();
+    stack[stack.length-1].node.kids.push(node);
+    stack.push({indent,node});
+  }
+  return root;
+}
+
+// every comparison matrix the model needs
+function matrices(m){
+  const out=[],alts=m.alts;
+  (function walk(n){
+    if(n.kids.length){
+      if(n.kids.length>1)out.push({title:n.name,items:n.kids.map(k=>k.name),node:n});
+      n.kids.forEach(walk);
+    }else if(alts.length>1)out.push({title:n.name+' 기준 대안 비교',items:alts,node:n,alt:true});
+  })(parseTree(m.tree,m.goal));
+  return out;
+}
+
+const pairs=n=>{const p=[];for(let i=0;i<n;i++)for(let j=i+1;j<n;j++)p.push([i,j]);return p};
+
+// values: ratio i/j for each pair, in pairs(n) order
+function solve(n,values){
+  const A=Array.from({length:n},()=>Array(n).fill(1));
+  pairs(n).forEach(([i,j],k)=>{A[i][j]=values[k];A[j][i]=1/values[k]});
+  const mul=w=>A.map(r=>r.reduce((s,a,j)=>s+a*w[j],0));
+  let w=Array(n).fill(1/n);
+  for(let t=0;t<100;t++){const v=mul(w),s=v.reduce((a,b)=>a+b);w=v.map(x=>x/s)}
+  const lambda=mul(w).reduce((s,v,i)=>s+v/w[i],0)/n;
+  const cr=n>2?Math.max(0,(lambda-n)/(n-1))/RI[n]:0;
+  // the judgment furthest from what the weights imply
+  let worst=null,max=0;
+  pairs(n).forEach(([i,j])=>{
+    const d=Math.abs(Math.log(A[i][j]*w[j]/w[i]));
+    if(d>max){max=d;worst={i,j,given:A[i][j],suggest:w[i]/w[j]}}
+  });
+  return{w,cr,worst};
+}
+
+const geomean=rows=>rows[0].map((_,k)=>Math.exp(rows.reduce((s,r)=>s+Math.log(r[k]),0)/rows.length));
+</script>
+
+<script>
+const EXAMPLE={
+  goal:'가족 여행지 선택 (예제)',
+  tree:'경비\n  교통비\n  숙박비\n즐길거리\n  자연 경관\n  음식\n이동\n  이동 시간\n  현지 교통',
+  alts:['제주','부산','강릉']
+};
+const app=document.getElementById('app');
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const enc=o=>btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(o))));
+const dec=s=>JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0))));
+let model=structuredClone(EXAMPLE);
+
+function check(m){
+  const root=parseTree(m.tree,m.goal);
+  if(root.kids.length<2)return'최상위 기준이 2개 이상 필요합니다.';
+  if(m.alts.length===1)return'대안은 비워 두거나 2개 이상 입력하세요.';
+  if(matrices(m).some(x=>x.items.length>15))return'한 묶음의 항목은 15개까지입니다.';
+  return'';
+}
+
+function researcher(){
+  app.innerHTML=`
+  <h2>1. 계층구조</h2>
+  <p>목표<input type="text" id="goal" value="${esc(model.goal)}"></p>
+  <p>평가 기준 (한 줄에 하나, 하위 기준은 들여쓰기)<textarea id="tree" rows="12">${esc(model.tree)}</textarea></p>
+  <p>대안 (한 줄에 하나, 없으면 비움)<textarea id="alts" rows="3">${esc(model.alts.join('\n'))}</textarea></p>
+  <button id="link">설문 링크 만들기</button>
+  <p id="msg" class="bad"></p><p id="out"></p>
+  <h2>2. 응답 모아 분석</h2>
+  <p>응답자가 보낸 코드를 한 줄에 하나씩 붙여 넣으세요.<textarea id="codes" rows="5"></textarea></p>
+  <label><input type="checkbox" id="drop"> CR 0.1을 넘는 행렬이 있는 응답은 제외</label><br>
+  <button id="run">분석</button>
+  <div id="result"></div>`;
+  const read=()=>{
+    model={goal:goal.value.trim()||'목표',tree:tree.value.replace(/\t/g,'  '),
+      alts:alts.value.split('\n').map(s=>s.trim()).filter(Boolean)};
+    msg.textContent=check(model);
+    return!msg.textContent;
+  };
+  link.onclick=()=>{
+    if(!read())return;
+    const url=location.href.split('#')[0]+'#s='+enc(model);
+    out.innerHTML=`<textarea rows="3" readonly>${esc(url)}</textarea><a href="${esc(url)}" target="_blank">응답 화면 열어 보기</a>`;
+  };
+  run.onclick=()=>{if(read())analyze(codes.value,drop.checked)};
+}
+
+function survey(){
+  const ms=matrices(model);
+  const scale=(a,b)=>'<option value="">선택하세요</option>'+
+    [9,8,7,6,5,4,3,2].map(v=>`<option value="${v}">${esc(a)} 쪽이 ${v}배 중요</option>`).join('')+
+    '<option value="1">똑같이 중요</option>'+
+    [2,3,4,5,6,7,8,9].map(v=>`<option value="${1/v}">${esc(b)} 쪽이 ${v}배 중요</option>`).join('');
+  app.innerHTML=`<h2>${esc(model.goal)}</h2><p>각 항목 쌍에서 어느 쪽이 얼마나 더 중요한지 골라 주세요.</p>`+
+    ms.map((m,x)=>`<fieldset><legend><b>${esc(m.title)}</b></legend>`+
+      pairs(m.items.length).map(([i,j])=>`<div class="row">${esc(m.items[i])} ↔ ${esc(m.items[j])}
+        <select data-m="${x}">${scale(m.items[i],m.items[j])}</select></div>`).join('')+
+      `<div id="cr${x}"></div></fieldset>`).join('')+
+    '<button id="done">응답 코드 만들기</button><div id="out"></div>';
+  const values=x=>[...app.querySelectorAll(`select[data-m="${x}"]`)].map(s=>Number(s.value));
+  app.onchange=e=>{
+    const x=e.target.dataset.m;if(x===undefined)return;
+    out.innerHTML='';
+    const v=values(x),m=ms[x],box=document.getElementById('cr'+x);
+    if(v.includes(0)||m.items.length<3){box.textContent='';return}
+    const r=solve(m.items.length,v);
+    if(r.cr<=.1){box.innerHTML=`<span class="ok">일관성 양호 (CR ${r.cr.toFixed(3)})</span>`;return}
+    const{i,j,suggest}=r.worst,big=suggest>=1;
+    const times=Math.min(9,Math.max(1,Math.round(big?suggest:1/suggest)));
+    const hint=times===1?'똑같이 중요':`${m.items[big?i:j]} 쪽이 ${times}배 중요`;
+    box.innerHTML=`<span class="bad">응답이 서로 어긋납니다 (CR ${r.cr.toFixed(3)}). `+
+      `'${esc(m.items[i])} ↔ ${esc(m.items[j])}'를 다시 확인해 주세요. 다른 응답들과 맞는 값은 '${esc(hint)}' 정도입니다. `+
+      `생각이 다르면 그대로 두어도 됩니다.</span>`;
+  };
+  done.onclick=()=>{
+    const all=ms.map((_,x)=>values(x));
+    if(all.some(v=>v.includes(0))){out.innerHTML='<p class="bad">아직 선택하지 않은 항목이 있습니다.</p>';return}
+    out.innerHTML=`<p>아래 코드를 복사해 연구자에게 보내 주세요.</p><textarea rows="5" readonly>${enc({k:key(),v:all})}</textarea>`;
+  };
+}
+
+// ties a response to the hierarchy it was answered on
+const key=()=>JSON.stringify(matrices(model).map(m=>[m.title,m.items]));
+
+function analyze(text,drop){
+  const ms=matrices(model),good=[],notes=[];
+  text.split('\n').map(s=>s.trim()).filter(Boolean).forEach((line,n)=>{
+    let r;
+    try{r=dec(line)}catch{notes.push(`${n+1}번: 코드를 읽을 수 없어 제외`);return}
+    const valid=r&&r.k===key()&&Array.isArray(r.v)&&r.v.length===ms.length&&ms.every((m,x)=>
+      Array.isArray(r.v[x])&&r.v[x].length===pairs(m.items.length).length&&r.v[x].every(a=>a>=1/9&&a<=9));
+    if(!valid){notes.push(`${n+1}번: 현재 계층구조와 맞지 않아 제외`);return}
+    const worst=Math.max(...ms.map((m,x)=>solve(m.items.length,r.v[x]).cr));
+    const out=drop&&worst>.1;
+    notes.push(`${n+1}번: 최대 CR ${worst.toFixed(3)}${out?' → 제외':''}`);
+    if(!out)good.push(r.v);
+  });
+  const list=`<ul>${notes.map(s=>`<li>${s}</li>`).join('')}</ul>`;
+  if(!good.length){result.innerHTML=list+'<p class="bad">분석할 응답이 없습니다.</p>';return}
+
+  const solved=ms.map((m,x)=>solve(m.items.length,geomean(good.map(v=>v[x]))));
+  const at=node=>ms.findIndex(m=>m.node===node);
+  // ms holds the node objects of one parsed tree, so walk that same tree
+  const rows=[['기준','상위 기준','지역 가중치','전역 가중치']],scores=model.alts.map(()=>0);
+  const root=ms[0].node; // check() guarantees the first matrix is the goal's
+  (function walk(n,global){
+    if(!n.kids.length){
+      const x=at(n);
+      if(x>=0)solved[x].w.forEach((w,i)=>scores[i]+=w*global);
+      return;
+    }
+    const x=at(n);
+    n.kids.forEach((k,i)=>{
+      const local=x>=0?solved[x].w[i]:1;
+      rows.push([k.name,n.name,local.toFixed(4),(local*global).toFixed(4)]);
+      walk(k,local*global);
+    });
+  })(root,1);
+  const crs=[['행렬','CR'],...ms.map((m,x)=>[m.title,solved[x].cr.toFixed(3)])];
+  const ranking=model.alts.length?[['대안','종합 점수','순위'],...model.alts.map((a,i)=>
+    [a,scores[i].toFixed(4),1+scores.filter(s=>s>scores[i]).length])]:[];
+  const table=t=>t.length?`<table>${t.map((r,i)=>`<tr>${r.map(c=>i?`<td>${esc(c)}</td>`:`<th>${c}</th>`).join('')}</tr>`).join('')}</table>`:'';
+  result.innerHTML=list+`<p><b>통합한 응답: ${good.length}명</b></p>`+table(rows)+table(ranking)+table(crs)+
+    '<button id="csv">CSV 저장</button>';
+  csv.onclick=()=>{
+    const cell=c=>'"'+String(c).replace(/^([=+\-@])/,"'$1").replace(/"/g,'""')+'"';
+    const body=[rows,ranking,crs].filter(t=>t.length).map(t=>t.map(r=>r.map(cell).join(',')).join('\r\n')).join('\r\n\r\n');
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob(['\ufeff'+body],{type:'text/csv'}));
+    a.download='ahp_result.csv';a.click();
+  };
+}
+
+function start(){
+  app.onchange=null;
+  if(location.hash.startsWith('#s=')){
+    try{
+      model=dec(location.hash.slice(3));
+      if(check(model))throw 0;
+      survey();return;
+    }catch{app.innerHTML='<p class="bad">설문 링크가 올바르지 않습니다.</p>';return}
+  }
+  researcher();
+}
+onhashchange=start;
+start();
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
