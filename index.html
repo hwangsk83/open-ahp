@@ -199,7 +199,7 @@ function analyze(text,drop){
   })(root,1);
   const crs=[['행렬','CR'],...ms.map((m,x)=>[m.title,solved[x].cr.toFixed(3)])];
   const ranking=model.alts.length?[['대안','종합 점수','순위'],...model.alts.map((a,i)=>
-    [a,scores[i].toFixed(4),1+scores.filter(s=>s>scores[i]).length])]:[];
+    [a,scores[i].toFixed(4),1+scores.filter(s=>s-scores[i]>1e-9).length])]:[];
   const table=t=>t.length?`<table>${t.map((r,i)=>`<tr>${r.map(c=>i?`<td>${esc(c)}</td>`:`<th>${c}</th>`).join('')}</tr>`).join('')}</table>`:'';
   result.innerHTML=list+`<p><b>통합한 응답: ${good.length}명</b></p>`+table(rows)+table(ranking)+table(crs)+
     '<button id="csv">CSV 저장</button>';
